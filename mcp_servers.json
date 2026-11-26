@@ -1,0 +1,13 @@
+{
+  "github": {
+    "description": "GitHub 官方 MCP server，唯讀模式，只開放 repo、issue、PR 相關工具",
+    "transport": "streamable_http",
+    "url": "https://api.githubcopilot.com/mcp/readonly",
+    "headers": {
+      "Authorization": "Bearer ${GITHUB_MCP_TOKEN}",
+      "X-MCP-Toolsets": "context,repos,issues,pull_requests",
+      "X-MCP-Readonly": "true"
+    },
+    "requires_env": ["GITHUB_MCP_TOKEN"]
+  }
+}
