@@ -1,6 +1,6 @@
 # personal-agent
 
-用 LangChain / LangGraph + Claude 做的私人 AI 助理，透過 LINE 聊天：
+用 LangGraph + Gemini（可切換 Claude）做的私人 AI 助理，透過 LINE 聊天：
 
 - 聊天，有對話記憶
 - 查 Google Calendar 行程
@@ -10,17 +10,22 @@
 
 ## 設定
 
-1. `cp .env.example .env`，填入 `ANTHROPIC_API_KEY`
+1. 建立 `.env`，至少填入：
+   - `GOOGLE_API_KEY`（Gemini，AI Studio 免費方案）；改用 Claude 時設 `LLM_PROVIDER=anthropic` 與 `ANTHROPIC_API_KEY`
+   - `TOKEN_ENCRYPTION_KEY`（`uv run python -m personal_agent.accounts.crypto` 產生）
+   - `OWNER_USER_ID`、`LINE_ALLOWED_USER_IDS`
+   - 選填：`DEFAULT_CITY`（早安推播查天氣的預設城市，預設台北）、`GITHUB_MCP_TOKEN`
 2. LINE：
    - 到 LINE Developers Console 建立 Messaging API channel
    - Basic settings 取得 Channel secret → `LINE_CHANNEL_SECRET`
    - Messaging API 頁面發行 Channel access token (long-lived) → `LINE_CHANNEL_ACCESS_TOKEN`
    - 在 LINE Official Account Manager 關閉「自動回應訊息」，開啟 Webhook
-3. Google Calendar：
-   - Google Cloud Console 建專案 → 啟用 Google Calendar API
-   - 設定 OAuth 同意畫面（External，把自己加進 Test users）
-   - 建立 OAuth client ID（Desktop app）→ 下載存成專案根目錄的 `credentials.json`
-   - `uv run personal-agent-google-auth`
+3. Google 帳號連結（行事曆、Gmail）：
+   - Google Cloud Console 啟用 Google Calendar API、Gmail API
+   - 設定 OAuth 同意畫面（External，把使用者加進 Test users）
+   - 建立 OAuth client ID（Web application），授權重新導向 URI 填 `{PUBLIC_BASE_URL}/oauth/google/callback`
+   - 把 client ID、secret 填進 `GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`，`PUBLIC_BASE_URL` 填服務網址
+   - 之後在 LINE 跟 Buddy 說「連結 Google」，點連結授權即可
 4. 知識庫：把檔案（`.md` / `.txt` / `.pdf`）放進 `knowledge/`，執行 `uv run personal-agent-ingest`。檔案有變動就重跑一次
 
 ## 執行
@@ -104,16 +109,64 @@ gcloud scheduler jobs run personal-agent-daily-briefing --project gen-lang-clien
 
 ```
 src/personal_agent/
-├─ connectors/     對外連線模組：每個 app 一個（目前 google.py），共用 base.py 介面
-├─ accounts.py     帳號連結：產生一次性授權連結、完成授權、加密存取 token
-├─ crypto.py       token 加密（Fernet，金鑰在 Secret Manager）
-├─ storage/        資料存取介面：firestore.py（正式）、memory.py（測試）
-├─ access.py       權限控管：主人專屬的工具與 skill 不會出現在朋友的對話中
-├─ context.py      UserContext：每次對話都帶著「現在是誰」
-└─ *_tools / notes / expenses / gmail / google_calendar   工具（都依使用者存取資料）
+├─ graph/                 LangGraph：Buddy 的流程圖
+│  ├─ chat.py             主對話 graph 的「地圖」：只有 add_node / add_edge
+│  ├─ chat_nodes.py       主對話每個節點的實作（路由、加入訊息、摘要、agent、確認、工具）
+│  ├─ briefing.py         早安推播 graph：行程、待辦、天氣三路同時查，再由 AI 組成摘要
+│  ├─ state.py            ChatState / BriefingState（graph 共用的資料）、TurnContext（這一輪的輸入）
+│  ├─ assistant.py        對外入口：build_assistant、ask、daily_briefing、reset_conversation
+│  ├─ confirmation.py     哪些動作要確認、確認訊息怎麼寫、「好」怎麼判斷
+│  ├─ shortcuts.py        選單快捷：今天／這週／某天的行程不經過 AI
+│  ├─ models.py           Gemini 主模型與備援／Anthropic 切換
+│  ├─ prompts.py          系統提示、摘要、早安推播提示
+│  └─ vision.py           圖片轉文字描述
+├─ tools/                 agent 可呼叫的工具（都依使用者存取資料）
+│  ├─ google_calendar.py  行程查詢、新增、修改、刪除、找空檔
+│  ├─ gmail.py · notes.py · expenses.py · weather.py
+│  ├─ knowledge.py        RAG 知識庫
+│  ├─ skills.py           load_skill
+│  ├─ mcp.py              外部 app（MCP）
+│  └─ accounts.py         連結帳號、早安推播設定
+├─ line/                  LINE 介面
+│  ├─ app.py              FastAPI：webhook、帳號連結、早安推播排程
+│  ├─ messages.py         固定回覆文字、訊息切段
+│  ├─ rich_menu.py        底部選單
+│  ├─ schedule_card.py    行程卡片
+│  └─ calendar_picker.py  月曆選日期
+├─ accounts/              帳號連結與對外授權
+│  ├─ service.py          一次性授權連結、完成授權、加密存取 token
+│  ├─ connectors/         每個外部 app 一個（目前 google.py），共用 base.py 介面
+│  ├─ google_auth.py      取得已授權的 Google API client
+│  └─ crypto.py           token 加密（Fernet，金鑰在 Secret Manager）
+├─ storage/               資料存取介面：firestore.py（正式）、memory.py（測試）
+├─ config.py · context.py · services.py
+└─ cli.py                終端機聊天（本機測試用）
 ```
 
-新增一個對外 app：在 `connectors/` 新增一個實作 `Connector` 介面的類別，並在 `connectors/registry.py` 註冊；工具用 `services.accounts.load_token(user_id, "<id>")` 取得該使用者的 token。
+### 主對話 graph
+
+```
+START ─┬─ 選單快捷 ─→ fetch_schedule ─┬─ 有連結 Google ─→ END（直接回行程卡片）
+       │                              └─ 沒連結 ─┐
+       └─ 一般訊息 ───────────────────────────────┴→ add_user_message ─┬→ summarize ─┐
+                                                                       └─────────────┴→ agent
+agent ─┬─ 不用工具 ─→ END
+       ├─ 查詢工具 ─→ tools → collect_schedule → agent
+       └─ 寫入動作 ─→ confirm（interrupt，等使用者回 ✅／❌）─┬─ ✅ → tools
+                                                             └─ ❌ → agent
+```
+
+### 早安推播 graph
+
+```
+START ─┬→ fetch_calendar ─┐
+       ├→ fetch_todos    ─┼→ compose → END
+       └→ fetch_weather  ─┘
+```
+
+印出實際的 graph：`assistant.chat.get_graph().draw_mermaid()`。
+
+新增一個對外 app：在 `accounts/connectors/` 新增一個實作 `Connector` 介面的類別，並在 `accounts/connectors/registry.py` 註冊；工具用 `services.accounts.load_token(user_id, "<id>")` 取得該使用者的 token。
 
 ## 多人使用與帳號連結
 
@@ -128,7 +181,7 @@ src/personal_agent/
 
 ## LINE 選單與按鈕
 
-・底部選單（Rich Menu）有兩頁：主選單（今天、這週、選日期、新增、更多）與「更多」頁，定義在 `src/personal_agent/rich_menu.py` 的 `MAIN_PAGE`、`MORE_PAGE`。點「更多」／「返回」用選單切換，不會送出訊息。修改後先預覽，再上傳（會自動取代舊選單）：
+・底部選單（Rich Menu）有兩頁：主選單（今天、這週、選日期、新增、更多）與「更多」頁，定義在 `src/personal_agent/line/rich_menu.py` 的 `MAIN_PAGE`、`MORE_PAGE`。點「更多」／「返回」用選單切換，不會送出訊息。修改後先預覽，再上傳（會自動取代舊選單）：
 
 ```bash
 uv run --group tools personal-agent-rich-menu --preview /tmp/menu

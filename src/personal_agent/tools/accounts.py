@@ -1,16 +1,21 @@
 from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 
-from personal_agent.accounts import AccountLinkError
+from personal_agent.accounts.service import AccountLinkError
 from personal_agent.context import UserContext
 from personal_agent.services import Services
 
 DAILY_BRIEFING_PREFERENCE = "daily_briefing"
+HOME_CITY_PREFERENCE = "home_city"
 
 
 def daily_briefing_enabled(services: Services, user_id: str) -> bool:
     preferences = services.storage.preferences.get(user_id)
     return preferences.get(DAILY_BRIEFING_PREFERENCE, services.settings.is_owner(user_id))
+
+
+def home_city(services: Services, user_id: str) -> str:
+    return services.storage.preferences.get(user_id).get(HOME_CITY_PREFERENCE) or services.settings.default_city
 
 
 def build_account_tools(services: Services) -> list[BaseTool]:
@@ -51,4 +56,15 @@ def build_account_tools(services: Services) -> list[BaseTool]:
         services.storage.preferences.update(runtime.context.user_id, {DAILY_BRIEFING_PREFERENCE: enabled})
         return "已開啟每天早上 8 點的早安摘要。" if enabled else "已關閉早安摘要。"
 
-    return [connect_account, list_connected_accounts, disconnect_account, set_daily_briefing]
+    @tool
+    def set_home_city(city: str, runtime: ToolRuntime[UserContext]) -> str:
+        """Save the city the user usually lives in. It is used for weather questions without a place and for the morning briefing."""
+        services.storage.preferences.update(runtime.context.user_id, {HOME_CITY_PREFERENCE: city.strip()})
+        return f"好，之後天氣預設查「{city.strip()}」。"
+
+    @tool
+    def get_home_city(runtime: ToolRuntime[UserContext]) -> str:
+        """Get the city the user usually lives in, for weather questions that do not name a place."""
+        return home_city(services, runtime.context.user_id)
+
+    return [connect_account, list_connected_accounts, disconnect_account, set_daily_briefing, set_home_city, get_home_city]

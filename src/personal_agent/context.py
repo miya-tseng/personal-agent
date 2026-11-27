@@ -1,7 +1,8 @@
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 
 
-@dataclass(frozen=True)
-class UserContext:
+class UserContext(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     user_id: str
     is_owner: bool = False

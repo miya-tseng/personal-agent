@@ -19,7 +19,7 @@ def _format_note(note: Note) -> str:
 
 
 def _sort_key(note: Note) -> tuple:
-    return (note.done, note.due_date is None, note.due_date or "", note.number)
+    return note.done, note.due_date is None, note.due_date or "", note.number
 
 
 def build_note_tools(services: Services) -> list[BaseTool]:

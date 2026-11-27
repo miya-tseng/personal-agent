@@ -20,13 +20,11 @@ from linebot.v3.messaging import (
     UpdateRichMenuAliasRequest,
 )
 
-from personal_agent.calendar_picker import CURRENT_MONTH, MONTH_DATA_PREFIX
 from personal_agent.config import load_settings
+from personal_agent.graph.shortcuts import TODAY_SCHEDULE_TEXT, WEEK_SCHEDULE_TEXT
+from personal_agent.line.calendar_picker import CURRENT_MONTH, MONTH_DATA_PREFIX
 
 HELP_TEXT = "使用說明"
-PICK_DATE_DATA = "pick-date:calendar"
-TODAY_SCHEDULE_TEXT = "今天有什麼行程？"
-WEEK_SCHEDULE_TEXT = "這週有什麼行程？"
 CHAT_BAR_TEXT = "選單"
 MENU_WIDTH = 2500
 MENU_HEIGHT = 843
@@ -103,9 +101,15 @@ PAGES = (MAIN_PAGE, MORE_PAGE)
 
 
 def _tint(hex_color: str, strength: float) -> tuple[int, int, int]:
-    base = tuple(int(BACKGROUND[i : i + 2], 16) for i in (1, 3, 5))
-    accent = tuple(int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
-    return tuple(round(b + (a - b) * strength) for a, b in zip(accent, base))
+    def channels(color: str) -> tuple[int, int, int]:
+        return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+    (base_r, base_g, base_b), (accent_r, accent_g, accent_b) = channels(BACKGROUND), channels(hex_color)
+    return (
+        round(base_r + (accent_r - base_r) * strength),
+        round(base_g + (accent_g - base_g) * strength),
+        round(base_b + (accent_b - base_b) * strength),
+    )
 
 
 def _label_font(size: int):
@@ -139,6 +143,14 @@ def _round_cap(draw, x: float, y: float, stroke: float, color: str) -> None:
     draw.ellipse((x - stroke / 2, y - stroke / 2, x + stroke / 2, y + stroke / 2), fill=color)
 
 
+def _calendar_frame(draw, cx: float, cy: float, s, stroke: float, color: str) -> None:
+    draw.rounded_rectangle((cx - s(56), cy - s(44), cx + s(56), cy + s(56)), radius=s(18), outline=color, width=round(stroke))
+    draw.line((cx - s(56), cy - s(12), cx + s(56), cy - s(12)), fill=color, width=round(stroke))
+    for x in (cx - s(26), cx + s(26)):
+        draw.line((x, cy - s(62), x, cy - s(44)), fill=color, width=round(stroke))
+        _round_cap(draw, x, cy - s(62), stroke, color)
+
+
 def _stroke_line(draw, points: list[tuple[float, float]], stroke: float, color: str) -> None:
     draw.line(points, fill=color, width=round(stroke), joint="curve")
     for x, y in (points[0], points[-1]):
@@ -157,20 +169,12 @@ def _draw_icon(draw, kind: str, cx: float, cy: float, scale: float, color: str) 
         for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0), (0.71, 0.71), (-0.71, 0.71), (0.71, -0.71), (-0.71, -0.71)):
             _stroke_line(draw, [(cx + dx * s(44), cy + dy * s(44)), (cx + dx * s(58), cy + dy * s(58))], stroke, color)
     elif kind == "calendar":
-        draw.rounded_rectangle((cx - s(56), cy - s(44), cx + s(56), cy + s(56)), radius=s(18), outline=color, width=round(stroke))
-        draw.line((cx - s(56), cy - s(12), cx + s(56), cy - s(12)), fill=color, width=round(stroke))
-        for x in (cx - s(26), cx + s(26)):
-            draw.line((x, cy - s(62), x, cy - s(44)), fill=color, width=round(stroke))
-            _round_cap(draw, x, cy - s(62), stroke, color)
+        _calendar_frame(draw, cx, cy, s, stroke, color)
         dot = s(9)
         for x, y in ((cx - s(26), cy + s(18)), (cx, cy + s(18)), (cx + s(26), cy + s(18))):
             draw.ellipse((x - dot, y - dot, x + dot, y + dot), fill=color)
     elif kind == "calendar_day":
-        draw.rounded_rectangle((cx - s(56), cy - s(44), cx + s(56), cy + s(56)), radius=s(18), outline=color, width=round(stroke))
-        draw.line((cx - s(56), cy - s(12), cx + s(56), cy - s(12)), fill=color, width=round(stroke))
-        for x in (cx - s(26), cx + s(26)):
-            draw.line((x, cy - s(62), x, cy - s(44)), fill=color, width=round(stroke))
-            _round_cap(draw, x, cy - s(62), stroke, color)
+        _calendar_frame(draw, cx, cy, s, stroke, color)
         draw.rounded_rectangle((cx + s(4), cy + s(6), cx + s(34), cy + s(36)), radius=s(7), fill=color)
     elif kind == "plus":
         half = stroke * 0.6
@@ -232,7 +236,7 @@ def render_page_image(page: MenuPage) -> bytes:
         _draw_icon(draw, button.icon, center_x, tile_center_y, scale * page.icon_scale, button.accent)
         draw.text((center_x, label_center_y), button.label, font=label_font, fill=LABEL_COLOR, anchor="mm")
 
-    image = image.resize((MENU_WIDTH, MENU_HEIGHT), Image.LANCZOS)
+    image = image.resize((MENU_WIDTH, MENU_HEIGHT), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
@@ -280,7 +284,7 @@ def publish() -> dict[str, str]:
         created: dict[str, str] = {}
         for page in PAGES:
             rich_menu_id = messaging.create_rich_menu(_page_request(page)).rich_menu_id
-            blob.set_rich_menu_image(rich_menu_id, body=bytearray(render_page_image(page)), _headers={"Content-Type": "image/png"})
+            blob.set_rich_menu_image(rich_menu_id, body=render_page_image(page), _headers={"Content-Type": "image/png"})
             created[page.alias] = rich_menu_id
         for alias, rich_menu_id in created.items():
             _point_alias(messaging, alias, rich_menu_id, existing_aliases)

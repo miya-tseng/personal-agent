@@ -7,7 +7,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 
 from personal_agent.context import UserContext
-from personal_agent.google_auth import GMAIL_COMPOSE_SCOPE, GMAIL_READ_SCOPE, GoogleNotAuthorizedError, google_service
+from personal_agent.accounts.google_auth import GMAIL_COMPOSE_SCOPE, GMAIL_READ_SCOPE, GoogleNotAuthorizedError, google_service
 from personal_agent.services import Services
 
 MAX_SEARCH_RESULTS = 10

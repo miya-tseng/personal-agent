@@ -5,8 +5,9 @@ import httpx
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
-from personal_agent.connectors.base import AuthorizedAccount
+from personal_agent.accounts.connectors.base import AuthorizedAccount
 
 CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 CALENDAR_WRITE_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
@@ -62,7 +63,9 @@ class GoogleConnector:
     def exchange_code(self, code: str, code_verifier: str, redirect_uri: str) -> AuthorizedAccount:
         flow = self._flow(code_verifier, redirect_uri)
         flow.fetch_token(code=code)
-        credentials: Credentials = flow.credentials
+        credentials = flow.credentials
+        if not isinstance(credentials, Credentials):
+            raise TypeError("Unexpected Google credentials type")
         granted_scopes = list(credentials.granted_scopes or credentials.scopes or [])
         return AuthorizedAccount(
             token_json=credentials.to_json(),
@@ -76,11 +79,12 @@ class GoogleConnector:
             return "Google 帳號"
         try:
             profile = build("gmail", "v1", credentials=credentials, cache_discovery=False).users().getProfile(userId="me").execute()
-        except Exception:
+        except (HttpError, OSError):
             return "Google 帳號"
         return profile.get("emailAddress", "Google 帳號")
 
-    def revoke(self, token_json: str) -> None:
+    @staticmethod
+    def revoke(token_json: str) -> None:
         token_info = json.loads(token_json)
         token = token_info.get("refresh_token") or token_info.get("token")
         if token:

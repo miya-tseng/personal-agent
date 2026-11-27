@@ -5,8 +5,8 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
-from personal_agent.accounts import AccountService, NotConnectedError
-from personal_agent.connectors.google import (
+from personal_agent.accounts.service import AccountService, NotConnectedError
+from personal_agent.accounts.connectors.google import (
     CALENDAR_READ_SCOPE,
     CALENDAR_WRITE_EVENTS_SCOPE,
     GMAIL_COMPOSE_SCOPE,

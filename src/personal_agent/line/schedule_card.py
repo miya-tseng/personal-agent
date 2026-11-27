@@ -26,13 +26,13 @@ def _range_title(start_date: str, end_date: str) -> str:
 
 
 def _merge(artifacts: list[dict]) -> tuple[str, str, list[dict]]:
-    start_date = min(artifact["start_date"] for artifact in artifacts)
-    end_date = max(artifact["end_date"] for artifact in artifacts)
+    start_date: str = min(str(artifact["start_date"]) for artifact in artifacts)
+    end_date: str = max(str(artifact["end_date"]) for artifact in artifacts)
     unique: OrderedDict[tuple[str, str], dict] = OrderedDict()
     for artifact in artifacts:
         for event in artifact["events"]:
             unique.setdefault((event["event_id"], event["start_date"]), event)
-    events = sorted(unique.values(), key=lambda event: (event["start_date"], event["all_day"] is False, event["start_time"]))
+    events = sorted(unique.values(), key=lambda item: (item["start_date"], item["all_day"] is False, item["start_time"]))
     return start_date, end_date, events
 
 

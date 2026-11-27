@@ -4,13 +4,15 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.sessions import Connection
 
 logger = logging.getLogger(__name__)
 
-ENV_PLACEHOLDER = re.compile(r"\$\{([A-Z0-9_]+)\}")
+ENV_PLACEHOLDER = re.compile(r"\$\{([A-Z0-9_]+)}")
 CONFIG_ONLY_KEYS = {"requires_env", "always_confirm", "description"}
 
 
@@ -51,7 +53,7 @@ def _enabled_servers(config_path: Path) -> dict[str, dict]:
 async def load_mcp_toolset(config_path: Path) -> McpToolset:
     toolset = McpToolset()
     for name, server in _enabled_servers(config_path).items():
-        connection = _substitute_env({key: value for key, value in server.items() if key not in CONFIG_ONLY_KEYS})
+        connection = cast(Connection, _substitute_env({key: value for key, value in server.items() if key not in CONFIG_ONLY_KEYS}))
         try:
             tools = await MultiServerMCPClient({name: connection}, tool_name_prefix=True).get_tools()
         except Exception as error:

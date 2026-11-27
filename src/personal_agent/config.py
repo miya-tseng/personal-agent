@@ -31,6 +31,7 @@ class Settings:
     model: str
     fallback_models: tuple[str, ...]
     timezone: str
+    default_city: str
     prompts_dir: Path
     mcp_config_file: Path
     skills_dir: Path
@@ -52,7 +53,6 @@ class Settings:
     token_encryption_key: str
     google_oauth_client_id: str
     google_oauth_client_secret: str
-    google_token_file: Path
 
     @property
     def vector_store_dir(self) -> Path:
@@ -80,6 +80,7 @@ def load_settings() -> Settings:
         model=os.getenv("AGENT_MODEL") or DEFAULT_MODELS[llm_provider],
         fallback_models=_parse_list(os.getenv("AGENT_FALLBACK_MODELS", DEFAULT_FALLBACK_MODELS[llm_provider])),
         timezone=os.getenv("TIMEZONE", "Asia/Taipei"),
+        default_city=os.getenv("DEFAULT_CITY", "台北"),
         prompts_dir=PROJECT_ROOT / "prompts",
         mcp_config_file=Path(os.getenv("MCP_CONFIG_FILE", PROJECT_ROOT / "mcp_servers.json")),
         skills_dir=Path(os.getenv("SKILLS_DIR", PROJECT_ROOT / "skills")),
@@ -101,5 +102,4 @@ def load_settings() -> Settings:
         token_encryption_key=os.getenv("TOKEN_ENCRYPTION_KEY", ""),
         google_oauth_client_id=os.getenv("GOOGLE_OAUTH_CLIENT_ID", ""),
         google_oauth_client_secret=os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", ""),
-        google_token_file=Path(os.getenv("GOOGLE_TOKEN_FILE", data_dir / "google_token.json")),
     )

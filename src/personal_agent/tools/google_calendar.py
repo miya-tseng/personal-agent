@@ -7,7 +7,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 
 from personal_agent.context import UserContext
-from personal_agent.google_auth import (
+from personal_agent.accounts.google_auth import (
     CALENDAR_READ_SCOPE,
     CALENDAR_WRITE_EVENTS_SCOPE,
     GoogleNotAuthorizedError,
@@ -99,7 +99,7 @@ def _format_event(event: dict, calendar_id: str, calendar_name: str, zone: ZoneI
     if event.get("description"):
         parts.append(f"備註：{event['description'][:200]}")
     parts.append(f"event_id={event['id']} calendar_id={calendar_id}")
-    return " | ".join(parts)
+    return " | ".join(str(part) for part in parts)
 
 
 def _list_raw_events(service, calendar_id: str, time_min: str, time_max: str, timezone: str) -> list[dict]:
@@ -142,9 +142,13 @@ def fetch_events(services: Services, user_id: str, start_date: date, end_date: d
     return [line for _, line, _ in sortable_events], [entry for _, _, entry in sortable_events]
 
 
+def build_schedule_artifact(start_date: date, end_date: date, entries: list[ScheduleEntry]) -> dict:
+    return {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "events": [asdict(entry) for entry in entries]}
+
+
 def schedule_artifact(services: Services, user_id: str, start_date: date, end_date: date) -> dict:
     _, entries = fetch_events(services, user_id, start_date, end_date)
-    return {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "events": [asdict(entry) for entry in entries]}
+    return build_schedule_artifact(start_date, end_date, entries)
 
 
 def describe_existing_event(services: Services, user_id: str, calendar_id: str, event_id: str) -> str:
@@ -222,7 +226,7 @@ def resolve_event_period(start: str, end: str = "") -> tuple[datetime | date, da
 def describe_event_period(start: str, end: str = "") -> str:
     start_at, end_at = resolve_event_period(start, end)
     start_label = f"{start_at:%m/%d}（{WEEKDAY_NAMES[start_at.weekday()]}）"
-    if not isinstance(start_at, datetime):
+    if not isinstance(start_at, datetime) or not isinstance(end_at, datetime):
         if end_at == start_at:
             return f"{start_label} 整天"
         return f"{start_label} – {end_at:%m/%d}（{WEEKDAY_NAMES[end_at.weekday()]}） 整天"
@@ -262,7 +266,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
             lines, entries = fetch_events(services, runtime.context.user_id, start, end)
         except GoogleNotAuthorizedError as error:
             return str(error), None
-        artifact = {"start_date": start.isoformat(), "end_date": end.isoformat(), "events": [asdict(entry) for entry in entries]}
+        artifact = build_schedule_artifact(start, end, entries)
         if not lines:
             return f"{start_date} 到 {end_date} 沒有任何行程。", artifact
         return "\n".join(lines), artifact

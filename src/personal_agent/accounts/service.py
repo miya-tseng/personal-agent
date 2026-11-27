@@ -3,8 +3,8 @@ import secrets
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from personal_agent.connectors.base import Connector
-from personal_agent.crypto import TokenCipher
+from personal_agent.accounts.connectors.base import Connector
+from personal_agent.accounts.crypto import TokenCipher
 from personal_agent.storage.base import Connection, LinkState, Storage
 
 logger = logging.getLogger(__name__)
@@ -87,18 +87,6 @@ class AccountService:
         )
         return link_state.user_id, account.account_label
 
-    def import_token(self, user_id: str, connector_id: str, token_json: str, account_label: str, scopes: list[str]) -> None:
-        self._storage.connections.save(
-            user_id,
-            Connection(
-                connector_id=connector_id,
-                token_ciphertext=self._cipher.encrypt(token_json),
-                account_label=account_label,
-                scopes=scopes,
-                linked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            ),
-        )
-
     def load_token(self, user_id: str, connector_id: str) -> str:
         connection = self._storage.connections.get(user_id, connector_id)
         if connection is None:
@@ -119,8 +107,8 @@ class AccountService:
         if connector is not None:
             try:
                 connector.revoke(self._cipher.decrypt(connection.token_ciphertext))
-            except Exception:
-                logger.warning("Failed to revoke %s token for a user", connector_id, exc_info=True)
+            except Exception as error:
+                logger.warning("Failed to revoke %s token for a user", connector_id, exc_info=error)
         return self._storage.connections.delete(user_id, connector_id)
 
     def connected_accounts(self, user_id: str) -> list[Connection]:

@@ -1,6 +1,6 @@
 from personal_agent.config import Settings
-from personal_agent.connectors.base import Connector
-from personal_agent.connectors.google import GoogleConnector
+from personal_agent.accounts.connectors.base import Connector
+from personal_agent.accounts.connectors.google import GoogleConnector
 
 
 def build_connectors(settings: Settings) -> dict[str, Connector]:
