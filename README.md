@@ -125,3 +125,16 @@ src/personal_agent/
 ## 本機開發
 
 不想連 Firestore 時設定 `STORAGE_BACKEND=memory`（資料只存在記憶體）。要連 Firestore 先執行 `gcloud auth application-default login`。
+
+## LINE 選單與按鈕
+
+・底部選單（Rich Menu）有兩頁：主選單（今天、這週、選日期、新增、更多）與「更多」頁，定義在 `src/personal_agent/rich_menu.py` 的 `MAIN_PAGE`、`MORE_PAGE`。點「更多」／「返回」用選單切換，不會送出訊息。修改後先預覽，再上傳（會自動取代舊選單）：
+
+```bash
+uv run --group tools personal-agent-rich-menu --preview /tmp/menu
+uv run --group tools personal-agent-rich-menu
+```
+
+・行程卡片：查行程時回覆 Flex 卡片（`schedule_card.py`）。選單的「今天」「這週」與選日期不經過 AI，直接查 Google 日曆。
+・月曆：「選日期」回覆月曆卡片（`calendar_picker.py`），有星期、今天標示與有行程日期的圓點，可切換月份。
+・快速回覆按鈕：Buddy 等待確認時，訊息下方會自動出現「✅ 好」「❌ 取消」。

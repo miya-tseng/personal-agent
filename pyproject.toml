@@ -37,7 +37,13 @@ personal-agent-bot = "personal_agent.line_bot:main"
 personal-agent-ingest = "personal_agent.knowledge:ingest"
 personal-agent-chat = "personal_agent.cli:main"
 personal-agent-migrate = "personal_agent.migrate:main"
+personal-agent-rich-menu = "personal_agent.rich_menu:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+tools = [
+    "pillow>=13.0.0",
+]

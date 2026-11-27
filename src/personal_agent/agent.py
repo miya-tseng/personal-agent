@@ -228,6 +228,21 @@ async def has_pending_action(assistant: Assistant, user_id: str) -> bool:
     return await _pending_action_count(assistant, {"configurable": {"thread_id": thread_id_for(user_id)}}) > 0
 
 
+SCHEDULE_LISTING_TOOL = "list_calendar_events"
+
+
+async def schedule_artifacts(assistant: Assistant, user_id: str, thread_id: str | None = None) -> list[dict]:
+    snapshot = await assistant.graph.aget_state({"configurable": {"thread_id": thread_id or thread_id_for(user_id)}})
+    if snapshot.interrupts:
+        return []
+    messages = snapshot.values.get("messages", [])
+    last_user_index = max((index for index, message in enumerate(messages) if message.type == "human"), default=-1)
+    tool_messages = [message for message in messages[last_user_index + 1 :] if message.type == "tool"]
+    if any(message.name in BUILT_IN_ACTIONS_REQUIRING_CONFIRMATION for message in tool_messages):
+        return []
+    return [message.artifact for message in tool_messages if message.name == SCHEDULE_LISTING_TOOL and message.artifact]
+
+
 async def _read_image(assistant: Assistant, image: bytes, mime_type: str) -> str:
     message = HumanMessage(
         content=[

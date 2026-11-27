@@ -2,8 +2,11 @@ import asyncio
 import hmac
 import html
 import logging
+import re
 from collections import defaultdict
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -14,19 +17,28 @@ from linebot.v3.messaging import (
     AsyncMessagingApi,
     AsyncMessagingApiBlob,
     Configuration,
+    MessageAction,
     PushMessageRequest,
+    QuickReply,
+    QuickReplyItem,
     ReplyMessageRequest,
     ShowLoadingAnimationRequest,
     TextMessage,
 )
+from linebot.v3.messaging.models.message import Message
 from linebot.v3.webhook import WebhookParser
-from linebot.v3.webhooks import ImageMessageContent, MessageEvent, TextMessageContent
+from linebot.v3.webhooks import ImageMessageContent, MessageEvent, PostbackEvent, TextMessageContent
 
 from personal_agent.account_tools import daily_briefing_enabled
 from personal_agent.accounts import AccountLinkError
-from personal_agent.agent import ask, build_assistant, has_pending_action, reset_conversation, thread_id_for
+from personal_agent.agent import ask, build_assistant, has_pending_action, reset_conversation, schedule_artifacts, thread_id_for
+from personal_agent.calendar_picker import build_month_picker, month_range, parse_day_data, parse_month_data
 from personal_agent.config import load_settings
 from personal_agent.context import UserContext
+from personal_agent.google_auth import GoogleNotAuthorizedError
+from personal_agent.google_calendar import schedule_artifact
+from personal_agent.rich_menu import HELP_TEXT, PICK_DATE_DATA, TODAY_SCHEDULE_TEXT, WEEK_SCHEDULE_TEXT
+from personal_agent.schedule_card import build_schedule_card
 from personal_agent.services import build_services
 from personal_agent.storage.factory import build_checkpointer
 
@@ -35,6 +47,25 @@ LINE_MAX_MESSAGES_PER_REQUEST = 5
 LOADING_ANIMATION_SECONDS = 60
 RESET_COMMANDS = {"/reset", "重新開始"}
 RELOAD_COMMANDS = {"/reload"}
+CONFIRMATION_QUICK_REPLY = QuickReply(
+    items=[
+        QuickReplyItem(action=MessageAction(label="✅ 好", text="好")),
+        QuickReplyItem(action=MessageAction(label="❌ 取消", text="取消")),
+    ]
+)
+PICKED_DATE_QUESTION = "{date} 有什麼行程？"
+PICKED_DATE_PATTERN = re.compile(r"(\d{4}-\d{2}-\d{2}) 有什麼行程？")
+HELP_REPLY = """我可以幫你：
+・行程：「明天下午三點開會」「下週哪天晚上有空」「把牙醫改到五點」
+・記帳：「午餐 150」「這個月花多少」
+・備忘：「記一下週五繳電話費」
+・信件：「有什麼新信」「幫我回這封」
+・天氣：「明天要帶傘嗎」
+・圖片：傳海報或發票照片，我幫你排行程或記帳
+・翻譯、潤稿、摘要長文
+
+新增或修改行程、寄信前，我都會先問你確認。
+點選單的「更多」可以看到其他功能，說「重新開始」可以清除對話記憶。"""
 DAILY_BRIEFING_PROMPT = (
     "（這是系統排程的早安推播，不是使用者傳的訊息）請依照 daily-briefing skill 整理今天的摘要："
     "今天的行程、今天到期或已過期的待辦、使用者所在城市今天的天氣。開頭用一句早安問候，整體保持簡短。"
@@ -79,21 +110,69 @@ def _user_context(user_id: str) -> UserContext:
     return UserContext(user_id=user_id, is_owner=settings.is_owner(user_id))
 
 
-def _to_line_messages(text: str) -> list[TextMessage]:
-    chunks = [text[index : index + LINE_TEXT_LIMIT] for index in range(0, len(text), LINE_TEXT_LIMIT)]
-    return [TextMessage(text=chunk) for chunk in chunks[:LINE_MAX_MESSAGES_PER_REQUEST]]
+def _to_line_messages(text: str, quick_reply: QuickReply | None = None, leading: list[Message] | None = None) -> list[Message]:
+    leading = leading or []
+    chunks = [text[index : index + LINE_TEXT_LIMIT] for index in range(0, len(text), LINE_TEXT_LIMIT)] if text else []
+    chunks = chunks[: LINE_MAX_MESSAGES_PER_REQUEST - len(leading)]
+    text_messages = [
+        TextMessage(text=chunk, quickReply=quick_reply if index == len(chunks) - 1 else None)
+        for index, chunk in enumerate(chunks)
+    ]
+    return [*leading, *text_messages]
 
 
-async def _push(user_id: str, text: str) -> None:
-    await app_state["line_api"].push_message(PushMessageRequest(to=user_id, messages=_to_line_messages(text)))
+async def _push(user_id: str, text: str, quick_reply: QuickReply | None = None, leading: list[Message] | None = None) -> None:
+    messages = _to_line_messages(text, quick_reply, leading)
+    await app_state["line_api"].push_message(PushMessageRequest(to=user_id, messages=messages))
 
 
-async def _send(reply_token: str, user_id: str, text: str) -> None:
+async def _send(
+    reply_token: str,
+    user_id: str,
+    text: str,
+    quick_reply: QuickReply | None = None,
+    leading: list[Message] | None = None,
+) -> None:
+    messages = _to_line_messages(text, quick_reply, leading)
     try:
-        await app_state["line_api"].reply_message(ReplyMessageRequest(replyToken=reply_token, messages=_to_line_messages(text)))
+        await app_state["line_api"].reply_message(ReplyMessageRequest(replyToken=reply_token, messages=messages))
     except Exception:
         logger.warning("Reply token expired or invalid, falling back to push message")
-        await _push(user_id, text)
+        await _push(user_id, text, quick_reply, leading)
+
+
+def _menu_schedule_range(text: str) -> tuple[date, date] | None:
+    today = _today()
+    if text == TODAY_SCHEDULE_TEXT:
+        return today, today
+    if text == WEEK_SCHEDULE_TEXT:
+        return today, today + timedelta(days=6 - today.weekday())
+    match = PICKED_DATE_PATTERN.fullmatch(text)
+    if match:
+        picked = date.fromisoformat(match.group(1))
+        return picked, picked
+    return None
+
+
+async def _reply_with_schedule(reply_token: str, user_id: str, date_range: tuple[date, date]) -> bool:
+    try:
+        artifact = await asyncio.to_thread(schedule_artifact, app_state["services"], user_id, *date_range)
+    except GoogleNotAuthorizedError:
+        return False
+    card = build_schedule_card([artifact])
+    if card is None:
+        return False
+    await _send(reply_token, user_id, "", leading=[card])
+    return True
+
+
+async def _schedule_cards(user_id: str, thread_id: str | None = None) -> list[Message]:
+    try:
+        card = build_schedule_card(await schedule_artifacts(app_state["assistant"], user_id, thread_id))
+    except Exception:
+        logger.warning("Failed to build schedule card", exc_info=True)
+        return []
+    return [card] if card else []
 
 
 async def _answer(user: UserContext, text: str, image: bytes | None = None) -> str:
@@ -110,14 +189,55 @@ async def _answer(user: UserContext, text: str, image: bytes | None = None) -> s
         return "抱歉，我這邊出錯了，請稍後再試。"
 
 
-async def _read_event_input(event: MessageEvent) -> tuple[str, bytes | None]:
+def _today() -> date:
+    return datetime.now(ZoneInfo(settings.timezone)).date()
+
+
+def _picked_date_question(event: PostbackEvent) -> str | None:
+    picked_day = parse_day_data(event.postback.data or "")
+    if picked_day:
+        return PICKED_DATE_QUESTION.format(date=picked_day.isoformat())
+    picked_date = (event.postback.params or {}).get("date")
+    if event.postback.data != PICK_DATE_DATA or not picked_date:
+        return None
+    return PICKED_DATE_QUESTION.format(date=picked_date)
+
+
+def _requested_month(event) -> tuple[int, int] | None:
+    if not isinstance(event, PostbackEvent):
+        return None
+    return parse_month_data(event.postback.data or "", _today())
+
+
+async def _reply_with_month_picker(reply_token: str, user_id: str, year: int, month: int) -> None:
+    try:
+        artifact = await asyncio.to_thread(schedule_artifact, app_state["services"], user_id, *month_range(year, month))
+        event_days = {date.fromisoformat(event["start_date"]) for event in artifact["events"]}
+    except GoogleNotAuthorizedError:
+        event_days = set()
+    await _send(reply_token, user_id, "", leading=[build_month_picker(year, month, _today(), event_days)])
+
+
+async def _read_event_input(event: MessageEvent | PostbackEvent) -> tuple[str, bytes | None]:
+    if isinstance(event, PostbackEvent):
+        return _picked_date_question(event) or "", None
     if isinstance(event.message, ImageMessageContent):
         content = await app_state["line_blob_api"].get_message_content(event.message.id)
         return "", bytes(content)
     return event.message.text.strip(), None
 
 
-async def _handle_message_event(event: MessageEvent) -> None:
+def _is_handled_event(event) -> bool:
+    if event.source.type != "user":
+        return False
+    if isinstance(event, MessageEvent):
+        return isinstance(event.message, (TextMessageContent, ImageMessageContent))
+    if isinstance(event, PostbackEvent):
+        return _picked_date_question(event) is not None or _requested_month(event) is not None
+    return False
+
+
+async def _handle_user_event(event: MessageEvent | PostbackEvent) -> None:
     user_id = event.source.user_id
     if user_id not in settings.line_allowed_user_ids:
         logger.warning("Rejected message from LINE user %s", user_id)
@@ -130,14 +250,30 @@ async def _handle_message_event(event: MessageEvent) -> None:
             )
         except Exception:
             logger.warning("Failed to show loading animation", exc_info=True)
+        requested_month = _requested_month(event)
+        if requested_month:
+            await _reply_with_month_picker(event.reply_token, user_id, *requested_month)
+            return
         try:
             text, image = await _read_event_input(event)
         except Exception:
             logger.exception("Failed to download LINE message content")
             await _send(event.reply_token, user_id, "抱歉，我讀不到這張圖片，可以再傳一次嗎？")
             return
+        if image is None and text == HELP_TEXT:
+            await _send(event.reply_token, user_id, HELP_REPLY)
+            return
+        schedule_range = _menu_schedule_range(text) if image is None else None
+        if schedule_range and await _reply_with_schedule(event.reply_token, user_id, schedule_range):
+            return
         reply = await _answer(_user_context(user_id), text, image)
-        await _send(event.reply_token, user_id, reply)
+        try:
+            awaiting_confirmation = await has_pending_action(app_state["assistant"], user_id)
+        except Exception:
+            logger.warning("Failed to check pending confirmation", exc_info=True)
+            awaiting_confirmation = False
+        quick_reply = CONFIRMATION_QUICK_REPLY if awaiting_confirmation else None
+        await _send(event.reply_token, user_id, reply, quick_reply, await _schedule_cards(user_id))
 
 
 @app.post("/callback")
@@ -147,14 +283,7 @@ async def callback(request: Request, x_line_signature: str = Header(...)):
         events = parser.parse(body, x_line_signature)
     except InvalidSignatureError:
         raise HTTPException(status_code=400, detail="Invalid signature")
-    private_message_events = [
-        event
-        for event in events
-        if isinstance(event, MessageEvent)
-        and isinstance(event.message, (TextMessageContent, ImageMessageContent))
-        and event.source.type == "user"
-    ]
-    await asyncio.gather(*(_handle_message_event(event) for event in private_message_events))
+    await asyncio.gather(*(_handle_user_event(event) for event in events if _is_handled_event(event)))
     return "OK"
 
 
@@ -200,7 +329,7 @@ async def _push_daily_briefing(user_id: str) -> None:
         if await has_pending_action(assistant, user_id):
             thread_id = f"{thread_id_for(user_id)}-briefing"
         briefing = await ask(assistant, user, DAILY_BRIEFING_PROMPT, thread_id=thread_id)
-        await _push(user_id, briefing)
+        await _push(user_id, briefing, leading=await _schedule_cards(user_id, thread_id))
 
 
 @app.post("/tasks/daily-briefing")

@@ -1,3 +1,4 @@
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -43,6 +44,54 @@ def _event_period_label(event: dict, zone: ZoneInfo) -> str:
     return f"{start_day:%m/%d} – {last_day:%m/%d} 整天"
 
 
+DEFAULT_CALENDAR_COLOR = "#3E7CC9"
+
+
+@dataclass(frozen=True)
+class ScheduleEntry:
+    event_id: str
+    title: str
+    start_date: str
+    end_date: str
+    start_time: str
+    end_time: str
+    all_day: bool
+    location: str
+    calendar_name: str
+    color: str
+
+
+def _schedule_entry(event: dict, calendar: dict, zone: ZoneInfo) -> ScheduleEntry:
+    start, end = event["start"], event["end"]
+    common = {
+        "event_id": event["id"],
+        "title": event.get("summary", "(無標題)"),
+        "location": event.get("location", ""),
+        "calendar_name": calendar.get("summary", calendar["id"]),
+        "color": calendar.get("backgroundColor") or DEFAULT_CALENDAR_COLOR,
+    }
+    if "dateTime" in start:
+        start_at = datetime.fromisoformat(start["dateTime"]).astimezone(zone)
+        end_at = datetime.fromisoformat(end["dateTime"]).astimezone(zone)
+        return ScheduleEntry(
+            start_date=start_at.date().isoformat(),
+            end_date=end_at.date().isoformat(),
+            start_time=f"{start_at:%H:%M}",
+            end_time=f"{end_at:%H:%M}",
+            all_day=False,
+            **common,
+        )
+    last_day = date.fromisoformat(end["date"]) - timedelta(days=1)
+    return ScheduleEntry(
+        start_date=start["date"],
+        end_date=max(last_day, date.fromisoformat(start["date"])).isoformat(),
+        start_time="",
+        end_time="",
+        all_day=True,
+        **common,
+    )
+
+
 def _format_event(event: dict, calendar_id: str, calendar_name: str, zone: ZoneInfo) -> str:
     parts = [_event_period_label(event, zone), event.get("summary", "(無標題)"), f"[{calendar_name}]"]
     if event.get("location"):
@@ -73,21 +122,29 @@ def _visible_calendars(service) -> list[dict]:
     return [calendar for calendar in service.calendarList().list().execute().get("items", []) if calendar.get("selected", True)]
 
 
-def fetch_events(services: Services, user_id: str, start_date: date, end_date: date) -> list[str]:
+def fetch_events(services: Services, user_id: str, start_date: date, end_date: date) -> tuple[list[str], list[ScheduleEntry]]:
     settings = services.settings
     zone = ZoneInfo(settings.timezone)
     service = _calendar_service(services, user_id)
     time_min = datetime.combine(start_date, time.min, zone).isoformat()
     time_max = datetime.combine(end_date + timedelta(days=1), time.min, zone).isoformat()
 
-    sortable_events: list[tuple[str, str]] = []
+    sortable_events: list[tuple[str, str, ScheduleEntry]] = []
     for calendar in _visible_calendars(service):
         calendar_name = calendar.get("summary", calendar["id"])
         calendar_id = "primary" if calendar.get("primary") else calendar["id"]
         for event in _list_raw_events(service, calendar["id"], time_min, time_max, settings.timezone):
             sort_key = event["start"].get("dateTime") or event["start"].get("date")
-            sortable_events.append((sort_key, _format_event(event, calendar_id, calendar_name, zone)))
-    return [line for _, line in sorted(sortable_events)]
+            sortable_events.append(
+                (sort_key, _format_event(event, calendar_id, calendar_name, zone), _schedule_entry(event, calendar, zone))
+            )
+    sortable_events.sort(key=lambda item: item[0])
+    return [line for _, line, _ in sortable_events], [entry for _, _, entry in sortable_events]
+
+
+def schedule_artifact(services: Services, user_id: str, start_date: date, end_date: date) -> dict:
+    _, entries = fetch_events(services, user_id, start_date, end_date)
+    return {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "events": [asdict(entry) for entry in entries]}
 
 
 def describe_existing_event(services: Services, user_id: str, calendar_id: str, event_id: str) -> str:
@@ -190,24 +247,25 @@ def _event_time_body(
 def build_calendar_tools(services: Services) -> list[BaseTool]:
     settings = services.settings
 
-    @tool
-    def list_calendar_events(start_date: str, end_date: str, runtime: ToolRuntime[UserContext]) -> str:
+    @tool(response_format="content_and_artifact")
+    def list_calendar_events(start_date: str, end_date: str, runtime: ToolRuntime[UserContext]) -> tuple[str, dict | None]:
         """List the user's Google Calendar events between start_date and end_date (inclusive, format YYYY-MM-DD, in the user's timezone)."""
         try:
             start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
         except ValueError:
-            return "日期格式錯誤，請用 YYYY-MM-DD。"
+            return "日期格式錯誤，請用 YYYY-MM-DD。", None
         if end < start:
-            return "end_date 不能早於 start_date。"
+            return "end_date 不能早於 start_date。", None
         if (end - start).days > MAX_RANGE_DAYS:
-            return f"一次最多查 {MAX_RANGE_DAYS} 天，請縮小範圍。"
+            return f"一次最多查 {MAX_RANGE_DAYS} 天，請縮小範圍。", None
         try:
-            events = fetch_events(services, runtime.context.user_id, start, end)
+            lines, entries = fetch_events(services, runtime.context.user_id, start, end)
         except GoogleNotAuthorizedError as error:
-            return str(error)
-        if not events:
-            return f"{start_date} 到 {end_date} 沒有任何行程。"
-        return "\n".join(events)
+            return str(error), None
+        artifact = {"start_date": start.isoformat(), "end_date": end.isoformat(), "events": [asdict(entry) for entry in entries]}
+        if not lines:
+            return f"{start_date} 到 {end_date} 沒有任何行程。", artifact
+        return "\n".join(lines), artifact
 
     @tool
     def create_calendar_event(
