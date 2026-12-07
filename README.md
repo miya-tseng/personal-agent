@@ -44,6 +44,18 @@ cloudflared tunnel --url http://localhost:8000
 
 LINE 指令：`/reset` 清除記憶、`/reload` 重新載入 prompt 與 skills。
 
+## 測試
+
+```bash
+uv run --group dev pytest
+```
+
+・測試在 `tests/`，全部用記憶體儲存和假的 AI 模型，不會連到 Gemini、LINE、Google 或 Firestore，也不會讀 `.env` 裡的真實設定（`tests/environment.py` 會先填好測試用的值）。
+・`test_chat_graph.py`：主對話 graph（選單快捷、確認流程、權限、摘要、早安推播、中斷後退回 checkpoint）
+・`test_places_weather.py`：住家／公司設定、早安推播查哪些地點的天氣、氣象署資料解析
+・`test_onboarding.py`：新朋友引導、上班日解析、選單快捷判斷
+・`test_line_webhook.py`：LINE webhook、加好友、早安推播 endpoint、連續訊息只回一次
+
 ## Skills 與知識庫怎麼選
 
 | | Skills (`skills/`) | 知識庫 (`knowledge/`) |

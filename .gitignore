@@ -16,3 +16,4 @@ knowledge/*
 !knowledge/example-notes.md
 .idea/
 .langgraph_api/
+.pytest_cache/
