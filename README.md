@@ -187,6 +187,7 @@ curl -X POST http://127.0.0.1:2024/assistants -H 'Content-Type: application/json
 
 ・Graph 模式：input 填 `{"messages": [{"type": "human", "content": "明天下午三點開會"}]}`，context 填 `{"user_id": "studio-owner", "is_owner": true}`
 ・停在 `confirm` 時，用 resume 回覆：`{"approved": true, "reply": "好"}` 或 `{"approved": false, "reply": "不用了"}`
+・服務也提供 `/`、`/privacy`、`/terms` 三個公開頁面，給 Google OAuth 同意畫面使用（發布成 In production 必須有首頁和隱私權政策）
 ・`langgraph-api` 停在 0.17：新版需要 mcp 2.x，和 `langchain-mcp-adapters` 衝突；只裝在 dev 群組，不會部署
 
 新增一個對外 app：在 `accounts/connectors/` 新增一個實作 `Connector` 介面的類別，並在 `accounts/connectors/registry.py` 註冊；工具用 `services.accounts.load_token(user_id, "<id>")` 取得該使用者的 token。

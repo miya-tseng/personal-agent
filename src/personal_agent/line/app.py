@@ -69,6 +69,7 @@ from personal_agent.line.messages import (
     suggestion_quick_reply,
     to_line_messages,
 )
+from personal_agent.line.pages import HOME_BODY, PRIVACY_BODY, TERMS_BODY, static_page
 from personal_agent.line.schedule_card import build_schedule_card
 from personal_agent.services import Services, build_services
 from personal_agent.storage.factory import build_checkpointer
@@ -366,6 +367,21 @@ async def run_daily_briefing(x_task_token: str = Header(default="")):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/")
+async def home_page():
+    return static_page("首頁", HOME_BODY)
+
+
+@app.get("/privacy")
+async def privacy_page():
+    return static_page("隱私權政策", PRIVACY_BODY)
+
+
+@app.get("/terms")
+async def terms_page():
+    return static_page("服務條款", TERMS_BODY)
 
 
 def main() -> None:
