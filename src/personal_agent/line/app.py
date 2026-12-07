@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from contextlib import AsyncExitStack, asynccontextmanager
 from collections.abc import Awaitable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from inspect import isawaitable
 from typing import TypeVar
@@ -44,8 +44,10 @@ from personal_agent.accounts.service import AccountLinkError
 from personal_agent.graph import (
     Assistant,
     Reply,
+    TurnStart,
     after_account_linked,
     ask,
+    begin_turn,
     build_assistant,
     daily_briefing,
     reset_conversation,
@@ -77,6 +79,7 @@ from personal_agent.tools.accounts import daily_briefing_enabled
 from personal_agent.tools.google_calendar import schedule_artifact
 
 LOADING_ANIMATION_SECONDS = 60
+MESSAGE_GATHER_SECONDS = 2.0
 RESET_COMMANDS = {"/reset", "重新開始"}
 RELOAD_COMMANDS = {"/reload"}
 LINE_API_ERRORS = (ApiException, aiohttp.ClientError, asyncio.TimeoutError)
@@ -92,6 +95,18 @@ async def _line_call(result: ResultT | Awaitable[ResultT]) -> ResultT:
     if isawaitable(result):
         return await result
     return result
+
+
+@dataclass
+class PendingTurn:
+    texts: list[str] = field(default_factory=list)
+    image: bytes | None = None
+    reply_token: str | None = None
+    start: TurnStart | None = None
+    task: asyncio.Task | None = None
+
+
+pending_turns: dict[str, PendingTurn] = {}
 
 
 @dataclass
@@ -193,7 +208,7 @@ def _schedule_cards(reply: Reply) -> list[Message]:
     return cards
 
 
-async def _answer(user: UserContext, text: str, image: bytes | None = None) -> Reply:
+async def _answer(user: UserContext, text: str, image: bytes | None = None, start: TurnStart | None = None) -> Reply:
     state = runtime()
     if image is None and text in RESET_COMMANDS:
         await reset_conversation(state.assistant, user.user_id)
@@ -202,7 +217,7 @@ async def _answer(user: UserContext, text: str, image: bytes | None = None) -> R
         state.assistant = await build_assistant(state.services, state.checkpointer)
         return Reply(text=RELOAD_REPLY)
     try:
-        return await ask(state.assistant, user, text, image=image)
+        return await ask(state.assistant, user, text, image=image, start=start)
     except Exception as error:
         logger.error("Agent failed", exc_info=error)
         return Reply(text=AGENT_ERROR_REPLY)
@@ -269,23 +284,48 @@ async def _handle_user_event(event: MessageEvent | PostbackEvent, user_id: str) 
         logger.warning("Rejected message from LINE user %s", user_id)
         await _send(reply_token, user_id, NOT_INVITED_REPLY.format(user_id=user_id))
         return
+    await _show_loading(user_id)
+    requested_month = _requested_month(event)
+    if requested_month:
+        await _reply_with_month_picker(reply_token, user_id, *requested_month)
+        return
+    try:
+        text, image = await _read_event_input(event)
+    except LINE_API_ERRORS as error:
+        logger.error("Failed to download LINE message content: %r", error)
+        await _send(reply_token, user_id, IMAGE_DOWNLOAD_ERROR_REPLY)
+        return
+    if image is None and text in HELP_COMMANDS:
+        await _send(reply_token, user_id, HELP_REPLY)
+        return
+    await _gather_and_answer(user_id, reply_token, text, image)
+
+
+async def _gather_and_answer(user_id: str, reply_token: str | None, text: str, image: bytes | None) -> None:
+    turn = pending_turns.setdefault(user_id, PendingTurn())
+    if text:
+        turn.texts.append(text)
+    if image is not None:
+        turn.image = image
+    turn.reply_token = reply_token
+    if turn.task is not None and not turn.task.done():
+        turn.task.cancel()
+    task = asyncio.create_task(_answer_turn(user_id, turn))
+    turn.task = task
+    await asyncio.wait({task})
+
+
+async def _answer_turn(user_id: str, turn: PendingTurn) -> None:
+    await asyncio.sleep(MESSAGE_GATHER_SECONDS)
+    user = _user_context(user_id)
     async with user_locks[user_id]:
-        await _show_loading(user_id)
-        requested_month = _requested_month(event)
-        if requested_month:
-            await _reply_with_month_picker(reply_token, user_id, *requested_month)
-            return
-        try:
-            text, image = await _read_event_input(event)
-        except LINE_API_ERRORS as error:
-            logger.error("Failed to download LINE message content: %r", error)
-            await _send(reply_token, user_id, IMAGE_DOWNLOAD_ERROR_REPLY)
-            return
-        if image is None and text in HELP_COMMANDS:
-            await _send(reply_token, user_id, HELP_REPLY)
-            return
-        reply = await _answer(_user_context(user_id), text, image)
-        await _send(reply_token, user_id, reply.text, _quick_reply(reply), _schedule_cards(reply))
+        if turn.start is None:
+            turn.start = await begin_turn(runtime().assistant, user_id)
+        reply_token = turn.reply_token
+        reply = await _answer(user, "\n".join(turn.texts), turn.image, start=turn.start)
+        if pending_turns.get(user_id) is turn:
+            del pending_turns[user_id]
+    await _send(reply_token, user_id, reply.text, _quick_reply(reply), _schedule_cards(reply))
 
 
 @app.post("/callback")

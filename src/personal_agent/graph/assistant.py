@@ -124,24 +124,48 @@ async def _keep_latest_checkpoint(assistant: Assistant, user_id: str) -> None:
         logger.warning("Failed to prune old checkpoints: %r", error)
 
 
+@dataclass(frozen=True)
+class TurnStart:
+    checkpoint_id: str | None
+
+
+async def begin_turn(assistant: Assistant, user_id: str) -> TurnStart:
+    snapshot = await assistant.chat.aget_state(_thread_config(user_id))
+    return TurnStart(checkpoint_id=snapshot.config.get("configurable", {}).get("checkpoint_id"))
+
+
+async def _start_config(assistant: Assistant, user_id: str, start: TurnStart | None) -> RunnableConfig:
+    config = _thread_config(user_id)
+    if start is None:
+        return config
+    if start.checkpoint_id is None:
+        latest = await assistant.chat.aget_state(config)
+        if latest.values:
+            await assistant.checkpointer.adelete_thread(thread_id_for(user_id))
+        return config
+    return {"configurable": {**config["configurable"], "checkpoint_id": start.checkpoint_id}}
+
+
 async def ask(
     assistant: Assistant,
     user: UserContext,
     text: str,
     image: bytes | None = None,
     image_mime_type: str = "image/jpeg",
+    start: TurnStart | None = None,
 ) -> Reply:
     context = TurnContext(user_id=user.user_id, is_owner=user.is_owner, image=image, image_mime_type=image_mime_type)
-    config = _thread_config(user.user_id)
-    if await has_pending_action(assistant, user.user_id):
+    run_config = await _start_config(assistant, user.user_id, start)
+    starting_state = await assistant.chat.aget_state(run_config)
+    if pending_action_requests(starting_state.interrupts):
         approved = image is None and is_approval(text)
         decision = Command(resume={"approved": approved, "reply": text or IMAGE_ONLY_REPLY})
-        await assistant.chat.ainvoke(decision, config=config, context=context)
+        await assistant.chat.ainvoke(decision, config=run_config, context=context)
     else:
-        await assistant.chat.ainvoke(TurnInput(messages=[HumanMessage(content=text)]), config=config, context=context)
+        await assistant.chat.ainvoke(TurnInput(messages=[HumanMessage(content=text)]), config=run_config, context=context)
     await _keep_latest_checkpoint(assistant, user.user_id)
 
-    snapshot = await assistant.chat.aget_state(config)
+    snapshot = await assistant.chat.aget_state(_thread_config(user.user_id))
     if snapshot.interrupts:
         message = await asyncio.to_thread(confirmation_message, assistant.services, user.user_id, snapshot.interrupts)
         return Reply(text=message, awaiting_confirmation=True)
