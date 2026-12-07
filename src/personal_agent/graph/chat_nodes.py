@@ -15,6 +15,7 @@ from langgraph.types import Command, interrupt
 from personal_agent.accounts.google_auth import GoogleNotAuthorizedError
 from personal_agent.graph.confirmation import ACTIONS_REQUIRING_CONFIRMATION, action_requests, rejection_note
 from personal_agent.graph.models import ModelSetup
+from personal_agent.graph.onboarding import REDO_PREFACE, RESTART_COMMANDS, Onboarding
 from personal_agent.graph.prompts import (
     IMAGE_SECTION,
     NO_CAPTION,
@@ -34,6 +35,8 @@ SUMMARY_MESSAGE_CHARS = 500
 SCHEDULE_LISTING_TOOL = "list_calendar_events"
 WEEKDAY_NAMES = ["一", "二", "三", "四", "五", "六", "日"]
 OWNER_ONLY_MESSAGE = "這個功能只開放給 Buddy 的主人使用。"
+SCHEDULE_SHOWN = "（已用卡片顯示 {period} 的行程）"
+SCHEDULE_EMPTY = "（已用卡片顯示：{period} 沒有行程）"
 
 
 class ChatNodes:
@@ -41,6 +44,7 @@ class ChatNodes:
         self,
         services: Services,
         models: ModelSetup,
+        onboarding: Onboarding,
         common_tools: Sequence[BaseTool],
         owner_only_tools: Sequence[BaseTool],
         owner_prompt: str,
@@ -49,6 +53,7 @@ class ChatNodes:
     ):
         self._services = services
         self._models = models
+        self._onboarding = onboarding
         self._owner_prompt = owner_prompt
         self._guest_prompt = guest_prompt
         self._owner_only_names = frozenset(tool.name for tool in owner_only_tools)
@@ -61,38 +66,72 @@ class ChatNodes:
     def _today(self) -> date:
         return datetime.now(ZoneInfo(self._services.settings.timezone)).date()
 
-    def route_input(self, _state: ChatState, runtime: Runtime[TurnContext]) -> Literal["fetch_schedule", "add_user_message"]:
-        context = runtime.context
-        if context.image is None and schedule_shortcut_range(context.text, self._today()):
-            return "fetch_schedule"
-        return "add_user_message"
+    async def route_input(
+        self, state: ChatState, runtime: Runtime[TurnContext]
+    ) -> Literal["onboarding", "fetch_schedule", "add_user_message", "__end__"]:
+        message = _new_user_message(state)
+        if message is None:
+            return END
+        text = message.text.strip()
+        shortcut = runtime.context.image is None and schedule_shortcut_range(text, self._today()) is not None
+        if text in RESTART_COMMANDS:
+            return "onboarding"
+        if not shortcut and await asyncio.to_thread(self._needs_onboarding, runtime.context.user_id, len(state.messages)):
+            return "onboarding"
+        return "fetch_schedule" if shortcut else "add_user_message"
 
-    async def fetch_schedule(self, _state: ChatState, runtime: Runtime[TurnContext]) -> dict:
-        context = runtime.context
-        date_range = schedule_shortcut_range(context.text, self._today())
+    def _needs_onboarding(self, user_id: str, message_count: int) -> bool:
+        if self._onboarding.is_active(user_id):
+            return True
+        return message_count == 1 and not self._onboarding.has_started(user_id)
+
+    async def onboarding(self, state: ChatState, runtime: Runtime[TurnContext]) -> dict:
+        message = _new_user_message(state)
+        text = message.text.strip() if message else ""
+        user_id = runtime.context.user_id
+        if text in RESTART_COMMANDS:
+            prompt = await asyncio.to_thread(self._onboarding.start, user_id, REDO_PREFACE, True)
+        elif not self._onboarding.is_active(user_id):
+            prompt = await asyncio.to_thread(self._onboarding.start, user_id)
+        else:
+            prompt = await asyncio.to_thread(self._onboarding.answer, user_id, text)
+        return {
+            "messages": [AIMessage(content=prompt.text)],
+            "answer": prompt.text,
+            "suggestions": list(prompt.suggestions),
+            "schedule": [],
+        }
+
+    async def fetch_schedule(self, state: ChatState, runtime: Runtime[TurnContext]) -> dict:
+        message = _new_user_message(state)
+        date_range = schedule_shortcut_range(message.text, self._today()) if message else None
         if date_range is None:
-            return {"schedule": []}
+            return {"schedule": [], "answer": "", "suggestions": []}
         try:
-            artifact = await asyncio.to_thread(schedule_artifact, self._services, context.user_id, *date_range)
+            artifact = await asyncio.to_thread(schedule_artifact, self._services, runtime.context.user_id, *date_range)
         except GoogleNotAuthorizedError:
-            return {"schedule": []}
-        return {"schedule": [artifact]}
+            return {"schedule": [], "answer": "", "suggestions": []}
+        shown = AIMessage(content=_schedule_summary(artifact))
+        return {"messages": [shown], "schedule": [artifact], "answer": "", "suggestions": []}
 
     @staticmethod
     def route_after_schedule(state: ChatState) -> Literal["add_user_message", "__end__"]:
         return END if state.schedule else "add_user_message"
 
-    async def add_user_message(self, _state: ChatState, runtime: Runtime[TurnContext]) -> dict:
+    async def add_user_message(self, state: ChatState, runtime: Runtime[TurnContext]) -> dict:
         context = runtime.context
+        message = _new_user_message(state)
+        text = message.text if message else ""
         timezone = self._services.settings.timezone
         now = datetime.now(ZoneInfo(timezone))
         time_note = TIME_NOTE.format(now=now, weekday=WEEKDAY_NAMES[now.weekday()], timezone=timezone)
         if context.image is None:
-            content = f"{time_note}\n{context.text}"
+            content = f"{time_note}\n{text}"
         else:
             description = await describe_image(self._models.models, context.image, context.image_mime_type)
-            content = f"{time_note}\n{context.text or NO_CAPTION}" + IMAGE_SECTION.format(description=description)
-        return {"messages": [HumanMessage(content=content)]}
+            content = f"{time_note}\n{text or NO_CAPTION}" + IMAGE_SECTION.format(description=description)
+        rewritten = HumanMessage(content=content, id=message.id) if message else HumanMessage(content=content)
+        return {"messages": [rewritten], "schedule": [], "answer": "", "suggestions": []}
 
     @staticmethod
     def route_after_user_message(state: ChatState) -> Literal["summarize", "agent"]:
@@ -152,6 +191,17 @@ class ChatNodes:
         if request.tool_call["name"] in self._owner_only_names and not getattr(context, "is_owner", False):
             return ToolMessage(content=OWNER_ONLY_MESSAGE, tool_call_id=request.tool_call["id"])
         return await execute(request)
+
+
+def _new_user_message(state: ChatState) -> HumanMessage | None:
+    last = state.messages[-1] if state.messages else None
+    return last if isinstance(last, HumanMessage) else None
+
+
+def _schedule_summary(artifact: dict) -> str:
+    period = artifact["start_date"] if artifact["start_date"] == artifact["end_date"] else f"{artifact['start_date']} 到 {artifact['end_date']}"
+    events = [f"・{event['start_date']} {event['start_time'] or '整天'} {event['title']}" for event in artifact["events"]]
+    return "\n".join([SCHEDULE_SHOWN.format(period=period), *events]) if events else SCHEDULE_EMPTY.format(period=period)
 
 
 def _summary_cut(messages: list[AnyMessage]) -> int:

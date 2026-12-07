@@ -8,3 +8,4 @@ __pycache__/
 !.env.example
 credentials.json
 data/
+.langgraph_api/

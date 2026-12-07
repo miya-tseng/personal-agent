@@ -14,7 +14,8 @@
    - `GOOGLE_API_KEY`（Gemini，AI Studio 免費方案）；改用 Claude 時設 `LLM_PROVIDER=anthropic` 與 `ANTHROPIC_API_KEY`
    - `TOKEN_ENCRYPTION_KEY`（`uv run python -m personal_agent.accounts.crypto` 產生）
    - `OWNER_USER_ID`、`LINE_ALLOWED_USER_IDS`
-   - 選填：`DEFAULT_CITY`（早安推播查天氣的預設城市，預設台北）、`GITHUB_MCP_TOKEN`
+   - `GOOGLE_MAPS_API_KEY`（Geocoding API，把「信義威秀」這類地點換成縣市、區和座標；每月前 10,000 次免費）
+   - 選填：`DEFAULT_CITY`（使用者沒設定住家時用的地點，預設台北）、`GITHUB_MCP_TOKEN`
 2. LINE：
    - 到 LINE Developers Console 建立 Messaging API channel
    - Basic settings 取得 Channel secret → `LINE_CHANNEL_SECRET`
@@ -122,7 +123,9 @@ src/personal_agent/
 │  └─ vision.py           圖片轉文字描述
 ├─ tools/                 agent 可呼叫的工具（都依使用者存取資料）
 │  ├─ google_calendar.py  行程查詢、新增、修改、刪除、找空檔
-│  ├─ gmail.py · notes.py · expenses.py · weather.py
+│  ├─ places.py           住家、公司、上班日；地點換成縣市＋區＋座標
+│  ├─ weather.py          氣象署鄉鎮預報（台灣）／Open-Meteo（國外），逐 3 小時
+│  ├─ gmail.py · notes.py · expenses.py
 │  ├─ knowledge.py        RAG 知識庫
 │  ├─ skills.py           load_skill
 │  ├─ mcp.py              外部 app（MCP）
@@ -160,13 +163,48 @@ agent ─┬─ 不用工具 ─→ END
 
 ```
 START ─┬→ fetch_calendar ─┐
-       ├→ fetch_todos    ─┼→ compose → END
-       └→ fetch_weather  ─┘
+       ├→ load_places   ─┴→ fetch_weather ─┐   （住家、公司、行程地點各自的天氣）
+       └→ fetch_todos ─────────────────────┴→ compose → END
 ```
 
 印出實際的 graph：`assistant.chat.get_graph().draw_mermaid()`。
 
+### 用 LangGraph Studio 看 graph 執行
+
+```bash
+uv run --group dev langgraph dev
+```
+
+開啟印出的 Studio UI 網址（需要登入免費的 LangSmith 帳號），選 `chat` 或 `briefing`：
+
+・Studio 用 `graph/studio.py` 建 graph：記憶體儲存、不載入 MCP，不會動到 Firestore 正式資料
+・Chat 模式：先建一個帶 context 的 assistant（只要建一次），在 Studio 左上角選它，就能直接打字對話：
+
+```bash
+curl -X POST http://127.0.0.1:2024/assistants -H 'Content-Type: application/json' \
+  -d '{"graph_id":"chat","name":"Buddy（Studio 主人）","context":{"user_id":"studio-owner","is_owner":true},"if_exists":"do_nothing"}'
+```
+
+・Graph 模式：input 填 `{"messages": [{"type": "human", "content": "明天下午三點開會"}]}`，context 填 `{"user_id": "studio-owner", "is_owner": true}`
+・停在 `confirm` 時，用 resume 回覆：`{"approved": true, "reply": "好"}` 或 `{"approved": false, "reply": "不用了"}`
+・`langgraph-api` 停在 0.17：新版需要 mcp 2.x，和 `langchain-mcp-adapters` 衝突；只裝在 dev 群組，不會部署
+
 新增一個對外 app：在 `accounts/connectors/` 新增一個實作 `Connector` 介面的類別，並在 `accounts/connectors/registry.py` 註冊；工具用 `services.accounts.load_token(user_id, "<id>")` 取得該使用者的 token。
+
+## 新朋友引導
+
+・加 Buddy 好友（LINE follow 事件）時，Buddy 會主動打招呼，一題一題問：① 連結 Google（直接附授權連結）② 住哪一區（說明是為了查天氣）③ 在哪一區上班 ④ 哪幾天去公司、哪幾天在家 ⑤ 要不要早安推播。每題都有快速回覆按鈕，也可以按「跳過」或「先不要設定」。
+・已經設定過的項目會自動跳過；Google 連結完成後，Buddy 會自動推播下一題。
+・沒有觸發加好友事件的新使用者，傳第一句話時也會開始引導；已經在用的人不會被打斷。
+・說「重新設定」可以從頭再設定一次（這時每一題都會重問）。
+・流程寫在 `graph/onboarding.py`，是 chat graph 的 `onboarding` 節點；進度存在每個人的 preferences（`onboarding_step`）。
+
+## 天氣與地點
+
+・每個人在 LINE 跟 Buddy 說「我住中和，在信義區上班，週三在家工作」，就會各自記下住家、公司、上班日（存在 Firestore 的 `users/{LINE user id}` preferences）。
+・地點用 Google Geocoding 換成「縣市＋區＋座標」；台灣地點用中央氣象署鄉鎮預報（368 個鄉鎮市區、逐 3 小時），國外或超過 3 天改用 Open-Meteo。
+・氣象署資料從官方的公開鏡像下載（`cwaopendata` S3），不需要授權碼，每個縣市的資料快取 30 分鐘。
+・早安推播會查：住家出門前（7–9 點）、公司上班時間（上班日且不是在家工作日）、當天每個有地點的行程時段、住家晚上（18–22 點）。線上會議和整天的行程會略過。
 
 ## 多人使用與帳號連結
 
@@ -181,7 +219,7 @@ START ─┬→ fetch_calendar ─┐
 
 ## LINE 選單與按鈕
 
-・底部選單（Rich Menu）有兩頁：主選單（今天、這週、選日期、新增、更多）與「更多」頁，定義在 `src/personal_agent/line/rich_menu.py` 的 `MAIN_PAGE`、`MORE_PAGE`。點「更多」／「返回」用選單切換，不會送出訊息。修改後先預覽，再上傳（會自動取代舊選單）：
+・底部選單（Rich Menu）只有一排三顆：今天、這週、選日期，定義在 `src/personal_agent/line/rich_menu.py` 的 `BUTTONS`。三顆都不經過 AI，直接回行程卡片或月曆；其他功能直接打字。修改後先預覽，再上傳（會自動取代並刪除舊選單）：
 
 ```bash
 uv run --group tools personal-agent-rich-menu --preview /tmp/menu

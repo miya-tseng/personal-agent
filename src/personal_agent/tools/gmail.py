@@ -90,7 +90,7 @@ def build_gmail_tools(services: Services) -> list[BaseTool]:
                     f"主旨：{headers.get('Subject', '(無主旨)')} | 摘要：{message.get('snippet', '')}"
                 )
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"Gmail 查詢失敗（{error.status_code}）。"
         return "\n".join(lines) if lines else "沒有符合的郵件。"
@@ -101,7 +101,7 @@ def build_gmail_tools(services: Services) -> list[BaseTool]:
         try:
             message = _reader(services, runtime.context.user_id).users().messages().get(userId="me", id=message_id, format="full").execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"讀取郵件失敗（{error.status_code}）。"
         headers = _headers(message)
@@ -125,7 +125,7 @@ def build_gmail_tools(services: Services) -> list[BaseTool]:
                 draft_message["threadId"] = thread_id
             _composer(services, runtime.context.user_id).users().drafts().create(userId="me", body={"message": draft_message}).execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"建立草稿失敗（{error.status_code}）。"
         return f"草稿已存到 Gmail：寄給 {parseaddr(to)[1] or to}，主旨「{subject}」。"
@@ -146,7 +146,7 @@ def build_gmail_tools(services: Services) -> list[BaseTool]:
                 message["threadId"] = thread_id
             _composer(services, runtime.context.user_id).users().messages().send(userId="me", body=message).execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"寄信失敗（{error.status_code}），沒有寄出。"
         return f"已寄出給 {parseaddr(to)[1] or to}，主旨「{subject}」。"

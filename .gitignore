@@ -15,3 +15,4 @@ credentials.json
 knowledge/*
 !knowledge/example-notes.md
 .idea/
+.langgraph_api/

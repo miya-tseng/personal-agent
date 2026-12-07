@@ -1,0 +1,10 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "dependencies": ["."],
+  "graphs": {
+    "chat": "./src/personal_agent/graph/studio.py:chat",
+    "briefing": "./src/personal_agent/graph/studio.py:briefing"
+  },
+  "env": ".env",
+  "python_version": "3.12"
+}

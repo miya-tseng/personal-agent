@@ -8,7 +8,6 @@ from personal_agent.context import UserContext
 
 
 class TurnContext(UserContext):
-    text: str = ""
     image: bytes | None = None
     image_mime_type: str = "image/jpeg"
 
@@ -18,9 +17,11 @@ class ChatState(BaseModel):
     summary: str = ""
     schedule: list[dict] = Field(default_factory=list)
     answer: str = ""
+    suggestions: list[str] = Field(default_factory=list)
 
 
 class TurnInput(BaseModel):
+    messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
     schedule: list[dict] = Field(default_factory=list)
     answer: str = ""
 
@@ -33,5 +34,6 @@ class BriefingState(BaseModel):
     calendar: str = ""
     schedule: dict | None = None
     todos: str = ""
+    places: dict | None = None
     weather: str = ""
     briefing: str = ""

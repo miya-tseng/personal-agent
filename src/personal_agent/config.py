@@ -32,6 +32,7 @@ class Settings:
     fallback_models: tuple[str, ...]
     timezone: str
     default_city: str
+    google_maps_api_key: str
     prompts_dir: Path
     mcp_config_file: Path
     skills_dir: Path
@@ -81,6 +82,7 @@ def load_settings() -> Settings:
         fallback_models=_parse_list(os.getenv("AGENT_FALLBACK_MODELS", DEFAULT_FALLBACK_MODELS[llm_provider])),
         timezone=os.getenv("TIMEZONE", "Asia/Taipei"),
         default_city=os.getenv("DEFAULT_CITY", "台北"),
+        google_maps_api_key=os.getenv("GOOGLE_MAPS_API_KEY", ""),
         prompts_dir=PROJECT_ROOT / "prompts",
         mcp_config_file=Path(os.getenv("MCP_CONFIG_FILE", PROJECT_ROOT / "mcp_servers.json")),
         skills_dir=Path(os.getenv("SKILLS_DIR", PROJECT_ROOT / "skills")),

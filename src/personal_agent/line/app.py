@@ -31,6 +31,7 @@ from linebot.v3.messaging.models.message import Message
 from linebot.v3.webhook import WebhookParser, WebhookPayload
 from linebot.v3.webhooks import (
     Event,
+    FollowEvent,
     ImageMessageContent,
     MessageEvent,
     PostbackEvent,
@@ -40,7 +41,16 @@ from linebot.v3.webhooks import (
 
 from personal_agent.accounts.google_auth import GoogleNotAuthorizedError
 from personal_agent.accounts.service import AccountLinkError
-from personal_agent.graph import Assistant, Reply, ask, build_assistant, daily_briefing, reset_conversation
+from personal_agent.graph import (
+    Assistant,
+    Reply,
+    after_account_linked,
+    ask,
+    build_assistant,
+    daily_briefing,
+    reset_conversation,
+    welcome,
+)
 from personal_agent.graph.shortcuts import picked_date_question
 from personal_agent.config import load_settings
 from personal_agent.context import UserContext
@@ -49,15 +59,16 @@ from personal_agent.line.messages import (
     ACCOUNT_LINKED_PUSH,
     AGENT_ERROR_REPLY,
     CONFIRMATION_QUICK_REPLY,
+    HELP_COMMANDS,
     HELP_REPLY,
     IMAGE_DOWNLOAD_ERROR_REPLY,
     NOT_INVITED_REPLY,
     RELOAD_REPLY,
     RESET_REPLY,
     result_page,
+    suggestion_quick_reply,
     to_line_messages,
 )
-from personal_agent.line.rich_menu import HELP_TEXT
 from personal_agent.line.schedule_card import build_schedule_card
 from personal_agent.services import Services, build_services
 from personal_agent.storage.factory import build_checkpointer
@@ -215,7 +226,29 @@ def _supported_user_id(event: Event) -> str | None:
         return source.user_id
     if isinstance(event, PostbackEvent) and (_picked_date_question(event) or _requested_month(event)):
         return source.user_id
+    if isinstance(event, FollowEvent):
+        return source.user_id
     return None
+
+
+def _quick_reply(reply: Reply) -> QuickReply | None:
+    if reply.awaiting_confirmation:
+        return CONFIRMATION_QUICK_REPLY
+    return suggestion_quick_reply(reply.suggestions)
+
+
+async def _handle_follow(event: FollowEvent, user_id: str) -> None:
+    if user_id not in settings.line_allowed_user_ids:
+        logger.warning("Follow from uninvited LINE user %s", user_id)
+        await _send(event.reply_token, user_id, NOT_INVITED_REPLY.format(user_id=user_id))
+        return
+    async with user_locks[user_id]:
+        try:
+            reply = await welcome(runtime().assistant, _user_context(user_id))
+        except Exception as error:
+            logger.error("Welcome flow failed", exc_info=error)
+            return
+        await _send(event.reply_token, user_id, reply.text, _quick_reply(reply))
 
 
 async def _read_event_input(event: MessageEvent | PostbackEvent) -> tuple[str, bytes | None]:
@@ -247,12 +280,11 @@ async def _handle_user_event(event: MessageEvent | PostbackEvent, user_id: str) 
             logger.error("Failed to download LINE message content: %r", error)
             await _send(reply_token, user_id, IMAGE_DOWNLOAD_ERROR_REPLY)
             return
-        if image is None and text == HELP_TEXT:
+        if image is None and text in HELP_COMMANDS:
             await _send(reply_token, user_id, HELP_REPLY)
             return
         reply = await _answer(_user_context(user_id), text, image)
-        quick_reply = CONFIRMATION_QUICK_REPLY if reply.awaiting_confirmation else None
-        await _send(reply_token, user_id, reply.text, quick_reply, _schedule_cards(reply))
+        await _send(reply_token, user_id, reply.text, _quick_reply(reply), _schedule_cards(reply))
 
 
 @app.post("/callback")
@@ -267,7 +299,9 @@ async def callback(request: Request, x_line_signature: str = Header(...)):
     handlers = []
     for event in payload.events or []:
         user_id = _supported_user_id(event)
-        if user_id and isinstance(event, (MessageEvent, PostbackEvent)):
+        if user_id and isinstance(event, FollowEvent):
+            handlers.append(_handle_follow(event, user_id))
+        elif user_id and isinstance(event, (MessageEvent, PostbackEvent)):
             handlers.append(_handle_user_event(event, user_id))
     await asyncio.gather(*handlers)
     return "OK"
@@ -296,7 +330,11 @@ async def finish_account_link(connector_id: str, state: str = "", code: str = ""
         return result_page("連結失敗", "授權時發生錯誤，請回 LINE 再試一次。", status_code=500)
     display_name = accounts.connectors[connector_id].display_name
     try:
-        await _push(user_id, ACCOUNT_LINKED_PUSH.format(display_name=display_name, account_label=account_label))
+        follow_up = await after_account_linked(runtime().assistant, _user_context(user_id))
+        if follow_up is None:
+            await _push(user_id, ACCOUNT_LINKED_PUSH.format(display_name=display_name, account_label=account_label))
+        else:
+            await _push(user_id, follow_up.text, _quick_reply(follow_up))
     except LINE_API_ERRORS as push_error:
         logger.warning("Failed to push link confirmation: %r", push_error)
     return result_page("連結成功 🎉", f"已連結 {account_label}。可以關掉這個頁面，回到 LINE 繼續使用。")

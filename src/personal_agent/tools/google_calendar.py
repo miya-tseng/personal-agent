@@ -265,7 +265,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
         try:
             lines, entries = fetch_events(services, runtime.context.user_id, start, end)
         except GoogleNotAuthorizedError as error:
-            return str(error), None
+            return error.instructions_with_link(), None
         artifact = build_schedule_artifact(start, end, entries)
         if not lines:
             return f"{start_date} 到 {end_date} 沒有任何行程。", artifact
@@ -297,7 +297,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
         try:
             created = _writable_service(services, runtime.context.user_id).events().insert(calendarId="primary", body=body).execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"Google Calendar 拒絕了這個請求（{error.status_code}），沒有新增成功。"
         return f"已新增：{title.strip()}，{describe_event_period(start, end)}。連結：{created.get('htmlLink', '')}"
@@ -333,7 +333,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
         try:
             updated = _writable_service(services, runtime.context.user_id).events().patch(calendarId=calendar_id, eventId=event_id, body=changes).execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"Google Calendar 拒絕了這個請求（{error.status_code}），沒有修改成功。"
         return f"已更新：{updated.get('summary', '')}，{_event_period_label(updated, ZoneInfo(settings.timezone))}。"
@@ -344,7 +344,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
         try:
             _writable_service(services, runtime.context.user_id).events().delete(calendarId=calendar_id, eventId=event_id).execute()
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         except HttpError as error:
             return f"Google Calendar 拒絕了這個請求（{error.status_code}），沒有刪除。"
         return "已刪除這個行程。"
@@ -372,7 +372,7 @@ def build_calendar_tools(services: Services) -> list[BaseTool]:
         try:
             busy = _busy_periods(_calendar_service(services, runtime.context.user_id), settings.timezone, range_start, range_end)
         except GoogleNotAuthorizedError as error:
-            return str(error)
+            return error.instructions_with_link()
         now = datetime.now(zone)
         lines = []
         current_day = first_day
